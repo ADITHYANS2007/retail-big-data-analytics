@@ -22,28 +22,23 @@ st.markdown(
     """
     <style>
     .stApp { background: linear-gradient(135deg, #eefaf5 0%, #f7fbf8 55%, #e7f7ef 100%); color: #173b2e !important; }
-    [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stMainBlockContainer"] {
-        color: #173b2e !important;
-    }
+    [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stMainBlockContainer"] { color: #173b2e !important; }
     [data-testid="stHeader"] { background: rgba(238,250,245,0.85); }
     .block-container { padding-top: 1.3rem; padding-bottom: 2rem; max-width: 1500px; }
-    /* Force readable dark text because some Streamlit accounts use a dark theme
-       while this dashboard deliberately uses a pale green background. */
-    .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p,
-    .stApp label, .stApp [data-testid="stMarkdownContainer"],
-    .stApp [data-testid="stWidgetLabel"], .stApp [data-testid="stCaptionContainer"],
+    /* Light, readable controls even when the viewer's Streamlit theme is dark. */
+    .stApp input, .stApp textarea, .stApp [data-baseweb="input"] input,
+    .stApp [data-baseweb="textarea"] textarea, .stApp [data-baseweb="select"] > div {
+        background-color: #ffffff !important; color: #173b2e !important;
+        -webkit-text-fill-color: #173b2e !important; border-color: #b8d9c9 !important;
+    }
+    .stApp [data-testid="stNumberInput"] button { background: #e6f4ec !important; color: #145c43 !important; }
+    .stApp [data-testid="stWidgetLabel"], .stApp [data-testid="stMarkdownContainer"],
     .stApp [data-testid="stMetricLabel"], .stApp [data-testid="stMetricValue"],
-    .stApp [data-testid="stMetricDelta"], .stApp [data-testid="stExpander"] summary {
-        color: #173b2e !important;
-    }
-    .stApp input, .stApp textarea, .stApp [data-baseweb="select"] * {
-        color: #173b2e !important;
-    }
-    .stApp div[data-testid="stButton"] button,
-    .stApp div[data-testid="stDownloadButton"] button,
-    .stApp button[kind="primary"] {
-        color: #ffffff !important;
-    }
+    .stApp [data-testid="stMetricDelta"], .stApp label, .stApp p, .stApp h1,
+    .stApp h2, .stApp h3, .stApp h4 { color: #173b2e !important; }
+    .stApp div[data-testid="stButton"] button, .stApp div[data-testid="stDownloadButton"] button,
+    .stApp button[kind="primary"] { color: #ffffff !important; }
+    .stApp [data-testid="stTabs"] button { color: #145c43 !important; font-weight: 650; }
     div[data-testid="stMetric"] {
         background: rgba(255,255,255,0.88);
         border: 1px solid #cde9dc;
@@ -382,8 +377,8 @@ h3.metric(
     money(float(peak_hour["revenue_gbp"])) if peak_hour is not None else None,
 )
 
-tab_overview, tab_detail, tab_trends, tab_decisions = st.tabs([
-    "Overview & Charts", "Countries & Products", "Daily Trends & Alerts", "Business Decisions"
+tab_overview, tab_detail, tab_trends, tab_explorer, tab_decisions = st.tabs([
+    "📊 Overview", "🌍 Countries & Products", "📅 Trends & Alerts", "🔎 Data Explorer", "💡 Business Decisions"
 ])
 
 with tab_overview:
@@ -411,27 +406,38 @@ with tab_overview:
     st.line_chart(daily.set_index("date")["revenue_gbp"])
 
 with tab_detail:
-    left, right = st.columns(2)
-    with left:
-        st.markdown("#### Country revenue")
-        st.dataframe(countries, use_container_width=True, hide_index=True)
-        st.download_button(
-            "Download country CSV",
-            countries.to_csv(index=False).encode("utf-8-sig"),
-            "country_revenue.csv",
-            "text/csv",
-            key="country_csv",
-        )
-    with right:
-        st.markdown("#### Product performance")
-        st.dataframe(products.head(100), use_container_width=True, hide_index=True)
-        st.download_button(
-            "Download product CSV",
-            products.to_csv(index=False).encode("utf-8-sig"),
-            "product_performance.csv",
-            "text/csv",
-            key="product_csv",
-        )
+    st.markdown("#### Explore country and product performance")
+    country_options = sorted(countries["country"].dropna().unique().tolist())
+    selected_countries = st.multiselect(
+        "Filter countries", country_options, default=country_options,
+        key="detail_country_filter", help="Select one or more countries to narrow the table and chart."
+    )
+    country_view = countries[countries["country"].isin(selected_countries)]
+    show_top = st.selectbox("Countries to display", [5, 10, 20, 50, "All"], index=1, key="country_top_n")
+    country_chart_data = country_view if show_top == "All" else country_view.head(int(show_top))
+    st.bar_chart(country_chart_data.set_index("country")["revenue_gbp"])
+    st.dataframe(country_view, use_container_width=True, hide_index=True)
+    st.download_button(
+        "⬇ Download filtered country CSV", country_view.to_csv(index=False).encode("utf-8-sig"),
+        "filtered_country_revenue.csv", "text/csv", key="filtered_country_csv"
+    )
+
+    st.divider()
+    product_query = st.text_input("Search product name or ID", placeholder="e.g. paper craft or 23843", key="product_search")
+    product_view = products.copy()
+    if product_query.strip():
+        query = product_query.strip().casefold()
+        product_view = product_view[
+            product_view["product_name"].str.casefold().str.contains(query, na=False)
+            | product_view["product_id"].str.casefold().str.contains(query, na=False)
+        ]
+    product_limit = st.selectbox("Product rows to show", [10, 25, 50, 100, "All"], index=2, key="product_limit")
+    shown_products = product_view if product_limit == "All" else product_view.head(int(product_limit))
+    st.dataframe(shown_products, use_container_width=True, hide_index=True)
+    st.download_button(
+        "⬇ Download filtered product CSV", product_view.to_csv(index=False).encode("utf-8-sig"),
+        "filtered_product_performance.csv", "text/csv", key="filtered_product_csv"
+    )
 
 with tab_trends:
     st.markdown("#### Daily sales trend")
@@ -451,6 +457,54 @@ with tab_trends:
         ).to_csv(index=False).encode("utf-8-sig"),
         "daily_sales_and_alerts.csv",
         "text/csv",
+    )
+
+with tab_explorer:
+    st.markdown("#### Filter the cleaned transaction-level dataset")
+    st.caption("These filters affect the explorer preview and its download. Use the simulation controls above to recalculate the dashboard KPIs and charts.")
+    date_values = pd.to_datetime(work["date"], errors="coerce").dropna()
+    min_date = date_values.min().date()
+    max_date = date_values.max().date()
+    date_range = st.date_input(
+        "Transaction date range", value=(min_date, max_date), min_value=min_date,
+        max_value=max_date, key="explorer_date_range"
+    )
+    exp_col1, exp_col2 = st.columns(2)
+    with exp_col1:
+        explorer_countries = st.multiselect(
+            "Countries", sorted(work["country"].unique().tolist()),
+            default=sorted(work["country"].unique().tolist()), key="explorer_countries"
+        )
+    with exp_col2:
+        explorer_search = st.text_input("Product search", placeholder="Search product name or ID", key="explorer_product_search")
+
+    filtered = work.copy()
+    if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+        start_date, end_date = date_range
+        filtered_dates = pd.to_datetime(filtered["date"])
+        filtered = filtered[(filtered_dates.dt.date >= start_date) & (filtered_dates.dt.date <= end_date)]
+    if explorer_countries:
+        filtered = filtered[filtered["country"].isin(explorer_countries)]
+    else:
+        filtered = filtered.iloc[0:0]
+    if explorer_search.strip():
+        q = explorer_search.strip().casefold()
+        filtered = filtered[
+            filtered["product_name"].str.casefold().str.contains(q, na=False)
+            | filtered["product_id"].str.casefold().str.contains(q, na=False)
+        ]
+    e1, e2, e3 = st.columns(3)
+    e1.metric("Filtered invoice lines", f"{len(filtered):,}")
+    e2.metric("Filtered revenue", money(float(filtered["revenue_gbp"].sum())))
+    e3.metric("Countries in view", f"{filtered['country'].nunique():,}")
+    st.dataframe(
+        filtered[["transaction_id", "country", "product_id", "product_name", "quantity_used", "revenue_gbp", "timestamp"]].head(500),
+        use_container_width=True, hide_index=True
+    )
+    st.caption("Preview is limited to the first 500 matching rows for performance. The CSV download includes every matching row.")
+    st.download_button(
+        "⬇ Download all filtered transactions", filtered.to_csv(index=False).encode("utf-8-sig"),
+        "filtered_retail_transactions.csv", "text/csv", key="explorer_download"
     )
 
 with tab_decisions:
