@@ -21,9 +21,29 @@ RESULTS_FILE = BASE_DIR / "results.txt"
 st.markdown(
     """
     <style>
-    .stApp { background: linear-gradient(135deg, #eefaf5 0%, #f7fbf8 55%, #e7f7ef 100%); }
+    .stApp { background: linear-gradient(135deg, #eefaf5 0%, #f7fbf8 55%, #e7f7ef 100%); color: #173b2e !important; }
+    [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stMainBlockContainer"] {
+        color: #173b2e !important;
+    }
     [data-testid="stHeader"] { background: rgba(238,250,245,0.85); }
     .block-container { padding-top: 1.3rem; padding-bottom: 2rem; max-width: 1500px; }
+    /* Force readable dark text because some Streamlit accounts use a dark theme
+       while this dashboard deliberately uses a pale green background. */
+    .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p,
+    .stApp label, .stApp [data-testid="stMarkdownContainer"],
+    .stApp [data-testid="stWidgetLabel"], .stApp [data-testid="stCaptionContainer"],
+    .stApp [data-testid="stMetricLabel"], .stApp [data-testid="stMetricValue"],
+    .stApp [data-testid="stMetricDelta"], .stApp [data-testid="stExpander"] summary {
+        color: #173b2e !important;
+    }
+    .stApp input, .stApp textarea, .stApp [data-baseweb="select"] * {
+        color: #173b2e !important;
+    }
+    .stApp div[data-testid="stButton"] button,
+    .stApp div[data-testid="stDownloadButton"] button,
+    .stApp button[kind="primary"] {
+        color: #ffffff !important;
+    }
     div[data-testid="stMetric"] {
         background: rgba(255,255,255,0.88);
         border: 1px solid #cde9dc;
