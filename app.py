@@ -1,234 +1,481 @@
-import streamlit as st
-import pandas as pd
+import io
+import json
+import zipfile
 from pathlib import Path
+
+import matplotlib.pyplot as plt
+import pandas as pd
+import streamlit as st
 
 st.set_page_config(
     page_title="Retail Big Data Analytics",
     page_icon="📊",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 BASE_DIR = Path(__file__).parent
+DEFAULT_CSV = BASE_DIR / "retail_sales.csv"
 RESULTS_FILE = BASE_DIR / "results.txt"
-SALES_FILE = BASE_DIR / "retail_sales.csv"
+
+st.markdown(
+    """
+    <style>
+    .stApp { background: linear-gradient(135deg, #eefaf5 0%, #f7fbf8 55%, #e7f7ef 100%); }
+    [data-testid="stHeader"] { background: rgba(238,250,245,0.85); }
+    .block-container { padding-top: 1.3rem; padding-bottom: 2rem; max-width: 1500px; }
+    div[data-testid="stMetric"] {
+        background: rgba(255,255,255,0.88);
+        border: 1px solid #cde9dc;
+        border-top: 4px solid #15966d;
+        padding: 15px 17px;
+        border-radius: 15px;
+        box-shadow: 0 5px 18px rgba(18, 110, 78, 0.06);
+    }
+    div[data-testid="stMetric"] label { color: #60766c; }
+    .hero {
+        background: rgba(255,255,255,0.86);
+        border: 1px solid #cce8dc;
+        border-radius: 18px;
+        padding: 18px 22px;
+        margin-bottom: 12px;
+    }
+    .small-note { color: #60766c; font-size: 0.9rem; }
+    div.stButton > button[kind="primary"], div.stDownloadButton > button {
+        background: #078b64; color: white; border: 0; border-radius: 10px;
+        font-weight: 650;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    """
+    <div class="hero">
+      <h1 style="color:#075c43;margin:0;">🟩 Retail Big Data Analytics</h1>
+      <div class="small-note">Use Case · Apache Hadoop HDFS · Streaming MapReduce · Interactive Python BI Dashboard</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+@st.cache_data(show_spinner="Loading and validating the retail dataset...")
+def load_sales(path_or_bytes, source_name):
+    if isinstance(path_or_bytes, bytes):
+        data = pd.read_csv(io.BytesIO(path_or_bytes), low_memory=False)
+    else:
+        data = pd.read_csv(path_or_bytes, low_memory=False)
+
+    required = {
+        "transaction_id", "country", "product_id", "product_name",
+        "quantity", "unit_price_pence", "timestamp"
+    }
+    missing = required.difference(data.columns)
+    if missing:
+        raise ValueError("CSV is missing required columns: " + ", ".join(sorted(missing)))
+
+    data = data.copy()
+    data["quantity"] = pd.to_numeric(data["quantity"], errors="coerce")
+    data["unit_price_pence"] = pd.to_numeric(data["unit_price_pence"], errors="coerce")
+    data["timestamp"] = pd.to_datetime(data["timestamp"], errors="coerce")
+    data = data.dropna(subset=[
+        "country", "product_id", "quantity", "unit_price_pence", "timestamp"
+    ])
+    data = data[(data["quantity"] > 0) & (data["unit_price_pence"] > 0)]
+    data["country"] = data["country"].astype(str)
+    data["product_id"] = data["product_id"].astype(str)
+    data["product_name"] = data["product_name"].fillna(data["product_id"]).astype(str)
+    data["date"] = data["timestamp"].dt.strftime("%Y-%m-%d")
+    data["hour"] = data["timestamp"].dt.hour
+    return data.reset_index(drop=True)
 
 
 @st.cache_data
-def load_mapreduce_results(path):
-    country_data = []
-    product_data = []
-    product_revenue_data = []
-    hour_data = []
-    day_data = []
-    total_revenue = 0
-    total_transactions = 0
-
-    with open(path, "r", encoding="utf-8") as file:
-        for line in file:
-            line = line.rstrip("\n")
-            if not line:
+def load_hadoop_baseline(path):
+    totals = {}
+    if not Path(path).exists():
+        return totals
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            if "\t" not in line:
                 continue
+            key, value = line.rstrip("\n").split("\t", 1)
+            if key in ("TOTAL|Revenue", "TOTAL|Transactions"):
+                try:
+                    totals[key] = int(value)
+                except ValueError:
+                    pass
+    return totals
 
-            try:
-                key, value = line.split("\t", 1)
-                value = int(value)
-            except ValueError:
-                continue
 
-            if key.startswith("COUNTRY|"):
-                country_data.append([key.split("|", 1)[1], value])
-            elif key.startswith("PRODUCT_REVENUE|"):
-                product_revenue_data.append([key.split("|", 1)[1], value])
-            elif key.startswith("PRODUCT|"):
-                product_data.append([key.split("|", 1)[1], value])
-            elif key.startswith("HOUR|"):
-                hour_data.append([key.split("|", 1)[1], value])
-            elif key.startswith("DAY|"):
-                day_data.append([key.split("|", 1)[1], value])
-            elif key == "TOTAL|Revenue":
-                total_revenue = value
-            elif key == "TOTAL|Transactions":
-                total_transactions = value
+def analyse(data, params):
+    work = data.copy()
 
-    countries = pd.DataFrame(country_data, columns=["country", "revenue_pence"])
-    products = pd.DataFrame(product_data, columns=["product_id", "quantity"])
-    product_revenue = pd.DataFrame(
-        product_revenue_data, columns=["product_id", "revenue_pence"]
+    unique_dates = sorted(work["date"].unique())
+    keep_days = min(int(params["days"]), len(unique_dates))
+    allowed_dates = set(unique_dates[-keep_days:])
+    work = work[work["date"].isin(allowed_dates)]
+
+    requested_rows = min(int(params["rows"]), len(work))
+    if requested_rows < len(work):
+        work = work.sample(n=requested_rows, random_state=int(params["seed"]))
+
+    work = work.copy()
+    work["quantity_used"] = work["quantity"].clip(upper=int(params["max_qty"]))
+    work["revenue_pence"] = (
+        work["quantity_used"] * work["unit_price_pence"] * float(params["price_scale"]) / 100.0
     )
-    hours = pd.DataFrame(hour_data, columns=["hour", "revenue_pence"])
-    days = pd.DataFrame(day_data, columns=["date", "revenue_pence"])
+    work["revenue_gbp"] = work["revenue_pence"] / 100.0
 
-    for frame in (countries, product_revenue, hours, days):
-        if not frame.empty:
-            frame["revenue_gbp"] = frame["revenue_pence"] / 100
-
-    countries = countries.sort_values("revenue_gbp", ascending=False)
-    products = products.sort_values("quantity", ascending=False)
-    product_revenue = product_revenue.sort_values("revenue_gbp", ascending=False)
-    hours = hours.sort_values("hour")
-    days = days.sort_values("date")
-
-    return (
-        countries, products, product_revenue, hours, days,
-        total_revenue, total_transactions
+    countries = (
+        work.groupby("country", as_index=False)["revenue_gbp"]
+        .sum().sort_values("revenue_gbp", ascending=False)
     )
-
-
-@st.cache_data
-def load_product_names(path):
-    sales = pd.read_csv(
-        path,
-        dtype={"transaction_id": str, "product_id": str},
-        usecols=["product_id", "product_name"],
-        low_memory=False
+    products = (
+        work.groupby(["product_id", "product_name"], as_index=False)
+        .agg(quantity=("quantity_used", "sum"), revenue_gbp=("revenue_gbp", "sum"))
+        .sort_values("quantity", ascending=False)
     )
-    return (
-        sales.dropna(subset=["product_id", "product_name"])
-        .drop_duplicates(subset=["product_id"])
+    hourly = (
+        work.groupby("hour", as_index=False)["revenue_gbp"]
+        .sum().sort_values("hour")
     )
-
-
-st.title("📊 Retail Big Data Analytics Dashboard")
-st.caption("UCI Online Retail dataset | Hadoop HDFS | MapReduce aggregation")
-
-missing_files = [
-    name for name, path in (
-        ("results.txt", RESULTS_FILE),
-        ("retail_sales.csv", SALES_FILE)
-    ) if not path.exists()
-]
-
-if missing_files:
-    st.error(
-        "Required data file(s) not found: "
-        + ", ".join(missing_files)
-        + ". Place both files in the same folder as app.py."
+    daily = (
+        work.groupby("date", as_index=False)["revenue_gbp"]
+        .sum().sort_values("date")
     )
-    st.stop()
+    daily["previous_day_revenue_gbp"] = daily["revenue_gbp"].shift(1)
+    daily["drop_percent"] = 0.0
+    valid = daily["previous_day_revenue_gbp"].notna() & (daily["previous_day_revenue_gbp"] > 0)
+    daily.loc[valid, "drop_percent"] = (
+        (daily.loc[valid, "previous_day_revenue_gbp"] - daily.loc[valid, "revenue_gbp"])
+        / daily.loc[valid, "previous_day_revenue_gbp"] * 100
+    )
+    alerts = daily[daily["drop_percent"] >= float(params["alert"])].copy()
+
+    summary = {
+        "Revenue (GBP)": float(work["revenue_gbp"].sum()),
+        "Analysed invoice lines": int(len(work)),
+        "Countries analysed": int(work["country"].nunique()),
+        "Products analysed": int(work["product_id"].nunique()),
+        "Top country": str(countries.iloc[0]["country"]) if not countries.empty else "N/A",
+        "Top product": str(products.iloc[0]["product_name"]) if not products.empty else "N/A",
+        "Top product units": int(products.iloc[0]["quantity"]) if not products.empty else 0,
+        "Peak sales hour": (
+            f'{int(hourly.loc[hourly["revenue_gbp"].idxmax(), "hour"]):02d}:00'
+            if not hourly.empty else "N/A"
+        ),
+        "Sales-drop alerts": int(len(alerts)),
+    }
+    return work, countries, products, hourly, daily, alerts, summary
+
+
+def money(value):
+    return f"£{value:,.2f}"
+
+
+def make_report_zip(countries, products, hourly, daily, alerts, summary, params):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        tables = {
+            "summary.csv": pd.DataFrame([summary]),
+            "country_revenue.csv": countries,
+            "product_performance.csv": products,
+            "hourly_revenue.csv": hourly,
+            "daily_sales.csv": daily,
+            "sales_drop_alerts.csv": alerts,
+        }
+        for filename, frame in tables.items():
+            zf.writestr(filename, frame.to_csv(index=False).encode("utf-8-sig"))
+        zf.writestr(
+            "simulation_parameters.json",
+            json.dumps(params, indent=2).encode("utf-8"),
+        )
+
+        chart_specs = [
+            (countries.head(10).sort_values("revenue_gbp"), "country_revenue.png",
+             "Top 10 countries by revenue", "Revenue (GBP)", "country", "revenue_gbp"),
+            (products.head(10).sort_values("quantity"), "top_products.png",
+             "Top 10 products by quantity", "Units", "product_name", "quantity"),
+            (hourly, "hourly_revenue.png", "Hourly sales revenue",
+             "Revenue (GBP)", "hour", "revenue_gbp"),
+            (daily, "daily_sales.png", "Daily sales revenue",
+             "Revenue (GBP)", "date", "revenue_gbp"),
+        ]
+        for frame, filename, title, ylabel, xcol, ycol in chart_specs:
+            fig, ax = plt.subplots(figsize=(9, 4.5))
+            if not frame.empty:
+                if filename in ("hourly_revenue.png", "daily_sales.png"):
+                    ax.plot(frame[xcol].astype(str), frame[ycol], marker="o")
+                else:
+                    ax.bar(frame[xcol].astype(str), frame[ycol])
+                ax.tick_params(axis="x", labelrotation=35)
+            ax.set_title(title)
+            ax.set_ylabel(ylabel)
+            fig.tight_layout()
+            image_buffer = io.BytesIO()
+            fig.savefig(image_buffer, format="png", dpi=150)
+            plt.close(fig)
+            zf.writestr(filename, image_buffer.getvalue())
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+# Load the source data or allow the user to upload a replacement CSV.
+with st.expander("📁 Dataset source", expanded=False):
+    uploaded = st.file_uploader(
+        "Optional: upload another cleaned retail CSV",
+        type=["csv"],
+        help="The CSV must contain transaction_id, country, product_id, product_name, quantity, unit_price_pence and timestamp.",
+    )
 
 try:
-    (
-        countries, products, product_revenue, hours, days,
-        total_revenue, total_transactions
-    ) = load_mapreduce_results(RESULTS_FILE)
-
-    product_names = load_product_names(SALES_FILE)
-    products = products.merge(product_names, on="product_id", how="left")
-    product_revenue = product_revenue.merge(
-        product_names, on="product_id", how="left"
-    )
+    if uploaded is not None:
+        raw = load_sales(uploaded.getvalue(), uploaded.name)
+        source_label = f"Uploaded file: {uploaded.name}"
+    else:
+        if not DEFAULT_CSV.exists():
+            st.error("retail_sales.csv was not found beside app.py. Add it to the GitHub repository.")
+            st.stop()
+        raw = load_sales(str(DEFAULT_CSV), DEFAULT_CSV.name)
+        source_label = "UCI Online Retail cleaned dataset"
 except Exception as exc:
-    st.error(f"Could not load the project data: {exc}")
+    st.error(f"Could not load the dataset: {exc}")
     st.stop()
 
-if countries.empty or products.empty or days.empty:
-    st.error("The MapReduce results do not contain the expected analytics records.")
+if raw.empty:
+    st.error("The selected CSV has no valid retail rows.")
     st.stop()
 
-products["product_name"] = products["product_name"].fillna(products["product_id"])
-product_revenue["product_name"] = product_revenue["product_name"].fillna(
-    product_revenue["product_id"]
+max_days = int(raw["date"].nunique())
+max_rows = int(len(raw))
+max_qty_available = max(1, int(raw["quantity"].max()))
+
+defaults = {
+    "rows": max_rows,
+    "days": max_days,
+    "max_qty": max_qty_available,
+    "price_scale": 100,
+    "alert": 10,
+    "seed": 42,
+}
+if "active_params" not in st.session_state:
+    st.session_state["active_params"] = defaults.copy()
+active = st.session_state["active_params"]
+
+st.subheader("⚙️ Simulation parameters")
+st.caption("Change the controls and select Run analysis. The charts, KPIs and downloadable report will update together.")
+with st.form("simulation_controls"):
+    a, b, c = st.columns(3)
+    with a:
+        rows_value = st.slider(
+            "Invoice lines to analyse", 1000, max_rows,
+            min(max_rows, max(1000, int(active["rows"]))),
+            step=max(1, min(10000, max_rows // 100)),
+        )
+        days_value = st.slider(
+            "Days to include", 1, max_days,
+            min(max_days, max(1, int(active["days"]))),
+        )
+    with b:
+        scale_value = st.slider("Price scale (%)", 50, 200, int(active["price_scale"]), 5)
+        qty_value = st.slider(
+            "Maximum quantity per line", 1, max_qty_available,
+            min(max_qty_available, max(1, int(active["max_qty"]))),
+        )
+    with c:
+        alert_value = st.slider("Sales-drop alert threshold (%)", 1, 50, int(active["alert"]))
+        seed_value = st.number_input("Random seed", min_value=0, max_value=999999, value=int(active["seed"]), step=1)
+    run = st.form_submit_button("▶ Run analysis", type="primary", use_container_width=True)
+
+if run:
+    st.session_state["active_params"] = {
+        "rows": int(rows_value),
+        "days": int(days_value),
+        "max_qty": int(qty_value),
+        "price_scale": int(scale_value),
+        "alert": int(alert_value),
+        "seed": int(seed_value),
+    }
+    st.rerun()
+
+params = st.session_state["active_params"]
+work, countries, products, hourly, daily, alerts, summary = analyse(raw, params)
+baseline = load_hadoop_baseline(RESULTS_FILE)
+is_default_run = (
+    params["rows"] == max_rows and params["days"] == max_days
+    and params["max_qty"] == max_qty_available
+    and params["price_scale"] == 100
+)
+baseline_matches = (
+    is_default_run
+    and baseline.get("TOTAL|Transactions") == summary["Analysed invoice lines"]
+    and baseline.get("TOTAL|Revenue") is not None
+    and round(summary["Revenue (GBP)"] * 100) == baseline.get("TOTAL|Revenue")
 )
 
-days["previous_day_revenue"] = days["revenue_gbp"].shift(1)
-previous = days["previous_day_revenue"]
-days["drop_percent"] = 0.0
-valid_previous = previous.notna() & (previous > 0)
-days.loc[valid_previous, "drop_percent"] = (
-    (previous[valid_previous] - days.loc[valid_previous, "revenue_gbp"])
-    / previous[valid_previous] * 100
-)
-alerts = days[days["drop_percent"] >= 10].copy()
-
-top_country = countries.iloc[0]
-lowest_country = countries.iloc[-1]
-top_product = products.iloc[0]
-peak_hour = hours.loc[hours["revenue_pence"].idxmax()] if not hours.empty else None
-
-st.subheader("Key performance indicators")
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Total revenue", f"£{total_revenue / 100:,.2f}")
-c2.metric("Cleaned invoice lines", f"{total_transactions:,}")
-c3.metric("Countries analysed", f"{len(countries):,}")
-c4.metric("Products analysed", f"{len(products):,}")
-
-st.divider()
-
-st.subheader("Business highlights")
-h1, h2, h3 = st.columns(3)
-h1.metric("Highest-revenue country", str(top_country["country"]),
-          f"£{top_country['revenue_gbp']:,.2f}")
-h2.metric("Top-selling product", str(top_product["product_name"]),
-          f"{int(top_product['quantity']):,} units")
-if peak_hour is not None:
-    h3.metric("Peak sales hour", f"{peak_hour['hour']}:00",
-              f"£{peak_hour['revenue_gbp']:,.2f}")
-else:
-    h3.metric("Peak sales hour", "Not available")
-
-st.divider()
-
-left, right = st.columns(2)
-with left:
-    st.subheader("Top 10 countries by revenue")
-    st.bar_chart(
-        countries.head(10).set_index("country")["revenue_gbp"]
-    )
-with right:
-    st.subheader("Top 10 products by quantity sold")
-    st.bar_chart(
-        products.head(10).sort_values("quantity").set_index("product_name")["quantity"]
-    )
-
-left, right = st.columns(2)
-with left:
-    st.subheader("Top 10 products by revenue")
-    st.bar_chart(
-        product_revenue.head(10).sort_values("revenue_gbp")
-        .set_index("product_name")["revenue_gbp"]
-    )
-with right:
-    st.subheader("Hourly sales revenue")
-    st.line_chart(
-        hours.set_index("hour")["revenue_gbp"]
-    )
-
-st.subheader("Daily sales revenue")
-st.line_chart(
-    days.set_index("date")["revenue_gbp"],
-    y_label="Revenue (GBP)"
+status_text = "Hadoop baseline matches" if baseline_matches else "Interactive analysis"
+st.markdown(
+    f'<div class="small-note">🟢 {status_text} · {source_label} · {summary["Analysed invoice lines"]:,} rows currently analysed</div>',
+    unsafe_allow_html=True,
 )
 
-st.subheader("Country performance")
-st.dataframe(
-    countries[["country", "revenue_gbp"]].rename(
-        columns={"revenue_gbp": "Revenue (GBP)"}
-    ),
-    use_container_width=True,
-    hide_index=True
-)
+report_bytes = make_report_zip(countries, products, hourly, daily, alerts, summary, params)
+top_country = countries.iloc[0] if not countries.empty else None
+lowest_country = countries.iloc[-1] if not countries.empty else None
+top_product = products.iloc[0] if not products.empty else None
+peak_hour = hourly.loc[hourly["revenue_gbp"].idxmax()] if not hourly.empty else None
 
-st.subheader("Daily sales-drop alerts")
-st.write(
-    f"{len(alerts)} day(s) show a revenue drop of 10% or more "
-    "compared with the previous recorded sales day."
-)
-if alerts.empty:
-    st.info("No daily sales-drop alerts were detected.")
-else:
-    st.dataframe(
-        alerts[["date", "revenue_gbp", "previous_day_revenue", "drop_percent"]]
-        .rename(columns={
-            "date": "Date",
-            "revenue_gbp": "Revenue (GBP)",
-            "previous_day_revenue": "Previous day revenue (GBP)",
-            "drop_percent": "Drop (%)"
-        }),
+header_left, header_right = st.columns([4, 1])
+with header_left:
+    st.markdown("### 📈 Retail performance overview")
+with header_right:
+    st.download_button(
+        "⬇ Download report",
+        data=report_bytes,
+        file_name="retail_big_data_analytics_report.zip",
+        mime="application/zip",
         use_container_width=True,
-        hide_index=True
     )
+
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Total revenue", money(summary["Revenue (GBP)"]))
+m2.metric("Invoice lines", f'{summary["Analysed invoice lines"]:,}')
+m3.metric("Countries", f'{summary["Countries analysed"]:,}')
+m4.metric("Products", f'{summary["Products analysed"]:,}')
+
+h1, h2, h3 = st.columns(3)
+h1.metric(
+    "Highest-revenue country",
+    summary["Top country"],
+    money(float(top_country["revenue_gbp"])) if top_country is not None else None,
+)
+h2.metric(
+    "Top-selling product",
+    str(top_product["product_name"]) if top_product is not None else "N/A",
+    f'{int(top_product["quantity"]):,} units' if top_product is not None else None,
+)
+h3.metric(
+    "Peak sales hour",
+    summary["Peak sales hour"],
+    money(float(peak_hour["revenue_gbp"])) if peak_hour is not None else None,
+)
+
+tab_overview, tab_detail, tab_trends, tab_decisions = st.tabs([
+    "Overview & Charts", "Countries & Products", "Daily Trends & Alerts", "Business Decisions"
+])
+
+with tab_overview:
+    left, right = st.columns(2)
+    with left:
+        st.markdown("#### Top 10 countries by revenue")
+        st.bar_chart(countries.head(10).set_index("country")["revenue_gbp"])
+    with right:
+        st.markdown("#### Top 10 products by quantity")
+        st.bar_chart(
+            products.head(10).sort_values("quantity")
+            .set_index("product_name")["quantity"]
+        )
+    left, right = st.columns(2)
+    with left:
+        st.markdown("#### Top 10 products by revenue")
+        st.bar_chart(
+            products.sort_values("revenue_gbp", ascending=False).head(10)
+            .sort_values("revenue_gbp").set_index("product_name")["revenue_gbp"]
+        )
+    with right:
+        st.markdown("#### Hourly sales revenue")
+        st.line_chart(hourly.set_index("hour")["revenue_gbp"])
+    st.markdown("#### Daily sales revenue")
+    st.line_chart(daily.set_index("date")["revenue_gbp"])
+
+with tab_detail:
+    left, right = st.columns(2)
+    with left:
+        st.markdown("#### Country revenue")
+        st.dataframe(countries, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download country CSV",
+            countries.to_csv(index=False).encode("utf-8-sig"),
+            "country_revenue.csv",
+            "text/csv",
+            key="country_csv",
+        )
+    with right:
+        st.markdown("#### Product performance")
+        st.dataframe(products.head(100), use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download product CSV",
+            products.to_csv(index=False).encode("utf-8-sig"),
+            "product_performance.csv",
+            "text/csv",
+            key="product_csv",
+        )
+
+with tab_trends:
+    st.markdown("#### Daily sales trend")
+    st.line_chart(daily.set_index("date")["revenue_gbp"])
+    st.markdown(f'#### Sales-drop alerts · threshold {params["alert"]}%')
+    if alerts.empty:
+        st.success("No daily sales drop reached the selected threshold.")
+    else:
+        st.warning(f'{len(alerts)} day(s) reached the selected sales-drop threshold.')
+        st.dataframe(alerts, use_container_width=True, hide_index=True)
+    st.download_button(
+        "Download daily sales and alerts",
+        pd.concat(
+            [daily.assign(record_type="daily_sales"),
+             alerts.assign(record_type="sales_drop_alert")],
+            ignore_index=True,
+        ).to_csv(index=False).encode("utf-8-sig"),
+        "daily_sales_and_alerts.csv",
+        "text/csv",
+    )
+
+with tab_decisions:
+    st.markdown("#### Suggested business actions from the current analysis")
+    if top_country is not None:
+        st.write(
+            f"• **Market focus:** {top_country['country']} has the highest observed revenue. "
+            "Review its product mix and customer demand before reallocating resources."
+        )
+    if lowest_country is not None:
+        st.write(
+            f"• **Market review:** {lowest_country['country']} has the lowest observed revenue. "
+            "Investigate market size, customer demand and operating factors before taking action."
+        )
+    if top_product is not None:
+        st.write(
+            f"• **Product planning:** {top_product['product_name']} leads by quantity. "
+            "Check inventory and repeat-purchase patterns before changing stock orders."
+        )
+    st.write(
+        "• **Staffing:** Use the peak sales hour as one input when reviewing staffing schedules."
+    )
+    if not alerts.empty:
+        st.write(
+            f"• **Sales monitoring:** Investigate the {len(alerts)} day(s) that crossed the "
+            f'{params["alert"]}% decline threshold. An alert is a signal to investigate, not proof of a cause.'
+        )
+    else:
+        st.write("• **Sales monitoring:** No daily drop crossed the selected alert threshold.")
+
+with st.expander("ℹ️ Hadoop and data notes"):
+    st.write(
+        "The original Hadoop Streaming output is retained in results.txt as the project baseline. "
+        "Interactive parameter changes are recalculated from the cleaned CSV using pandas in this "
+        "Streamlit app; the hosted Streamlit service does not start your Windows Hadoop cluster."
+    )
+    if baseline:
+        st.write("Stored Hadoop totals:", baseline)
+    st.write(
+        "The dataset contains invoice lines. It does not contain a store identifier or product "
+        "category column, so the dashboard reports countries and products rather than inventing stores or categories."
+    )
+    st.write("Current simulation parameters:", params)
 
 st.caption(
-    "Data is generated from the completed Hadoop MapReduce output. "
-    "Revenue is displayed in GBP; MapReduce aggregation uses integer pence."
+    "Revenue is calculated from quantity × unit price. Displayed currency is GBP; "
+    "the source unit_price_pence is stored in pence."
 )
