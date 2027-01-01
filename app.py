@@ -21,45 +21,111 @@ RESULTS_FILE = BASE_DIR / "results.txt"
 st.markdown(
     """
     <style>
-    .stApp { background: linear-gradient(135deg, #eefaf5 0%, #f7fbf8 55%, #e7f7ef 100%); color: #173b2e !important; }
-    [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stMainBlockContainer"] { color: #173b2e !important; }
-    [data-testid="stHeader"] { background: rgba(238,250,245,0.85); }
-    .block-container { padding-top: 1.3rem; padding-bottom: 2rem; max-width: 1500px; }
-    /* Light, readable controls even when the viewer's Streamlit theme is dark. */
-    .stApp input, .stApp textarea, .stApp [data-baseweb="input"] input,
-    .stApp [data-baseweb="textarea"] textarea, .stApp [data-baseweb="select"] > div {
-        background-color: #ffffff !important; color: #173b2e !important;
-        -webkit-text-fill-color: #173b2e !important; border-color: #b8d9c9 !important;
+    :root {
+      --bg: #070b1b; --panel: #101a33; --panel2: #151f3d;
+      --cyan: #00e5ff; --purple: #a855f7; --pink: #ff3cac;
+      --green: #39ffb6; --text: #eff7ff; --muted: #9bb0cf;
     }
-    .stApp [data-testid="stNumberInput"] button { background: #e6f4ec !important; color: #145c43 !important; }
-    .stApp [data-testid="stWidgetLabel"], .stApp [data-testid="stMarkdownContainer"],
-    .stApp [data-testid="stMetricLabel"], .stApp [data-testid="stMetricValue"],
-    .stApp [data-testid="stMetricDelta"], .stApp label, .stApp p, .stApp h1,
-    .stApp h2, .stApp h3, .stApp h4 { color: #173b2e !important; }
-    .stApp div[data-testid="stButton"] button, .stApp div[data-testid="stDownloadButton"] button,
-    .stApp button[kind="primary"] { color: #ffffff !important; }
-    .stApp [data-testid="stTabs"] button { color: #145c43 !important; font-weight: 650; }
-    div[data-testid="stMetric"] {
-        background: rgba(255,255,255,0.88);
-        border: 1px solid #cde9dc;
-        border-top: 4px solid #15966d;
-        padding: 15px 17px;
-        border-radius: 15px;
-        box-shadow: 0 5px 18px rgba(18, 110, 78, 0.06);
+    .stApp {
+      background:
+        radial-gradient(ellipse at 12% 4%, rgba(0,229,255,.18), transparent 32%),
+        radial-gradient(ellipse at 88% 8%, rgba(168,85,247,.22), transparent 34%),
+        radial-gradient(ellipse at 50% 100%, rgba(255,60,172,.10), transparent 38%),
+        linear-gradient(145deg, #070b1b 0%, #0b1025 52%, #11102b 100%);
+      color: var(--text) !important;
     }
-    div[data-testid="stMetric"] label { color: #60766c; }
+    [data-testid="stAppViewContainer"], [data-testid="stMain"],
+    [data-testid="stMainBlockContainer"] { background: transparent !important; color: var(--text) !important; }
+    [data-testid="stHeader"] { background: rgba(7,11,27,.72) !important; }
+    [data-testid="stToolbar"] { right: 1rem; }
+    .block-container { padding-top: 1.5rem; padding-bottom: 3rem; max-width: 1540px; }
+
+    /* Global typography */
+    .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+    .stApp p, .stApp label, .stApp li,
+    .stApp [data-testid="stMarkdownContainer"],
+    .stApp [data-testid="stWidgetLabel"],
+    .stApp [data-testid="stCaptionContainer"],
+    .stApp [data-testid="stMetricLabel"],
+    .stApp [data-testid="stMetricValue"],
+    .stApp [data-testid="stMetricDelta"] { color: var(--text) !important; }
+    .stApp [data-testid="stCaptionContainer"], .small-note { color: var(--muted) !important; }
+
+    /* Neon glass hero */
     .hero {
-        background: rgba(255,255,255,0.86);
-        border: 1px solid #cce8dc;
-        border-radius: 18px;
-        padding: 18px 22px;
-        margin-bottom: 12px;
+      position: relative; overflow: hidden;
+      background: linear-gradient(115deg, rgba(0,229,255,.13), rgba(168,85,247,.16) 52%, rgba(255,60,172,.12));
+      border: 1px solid rgba(0,229,255,.48); border-radius: 22px;
+      padding: 25px 28px; margin-bottom: 18px;
+      box-shadow: 0 0 22px rgba(0,229,255,.16), inset 0 0 28px rgba(168,85,247,.07);
     }
-    .small-note { color: #60766c; font-size: 0.9rem; }
-    div.stButton > button[kind="primary"], div.stDownloadButton > button {
-        background: #078b64; color: white; border: 0; border-radius: 10px;
-        font-weight: 650;
+    .hero:after { content:""; position:absolute; height:3px; left:0; right:0; bottom:0;
+      background:linear-gradient(90deg,var(--cyan),var(--purple),var(--pink),var(--green)); }
+    .hero h1 { color:#f5fbff !important; text-shadow:0 0 12px rgba(0,229,255,.45), 0 0 25px rgba(168,85,247,.28); }
+    .small-note { font-size:.92rem; }
+
+    /* KPI cards */
+    div[data-testid="stMetric"] {
+      background: linear-gradient(145deg, rgba(20,31,61,.96), rgba(13,20,43,.96)) !important;
+      border: 1px solid rgba(0,229,255,.28) !important;
+      border-top: 3px solid var(--cyan) !important;
+      border-radius: 17px !important; padding: 17px 18px !important;
+      box-shadow: 0 0 16px rgba(0,229,255,.10), inset 0 0 20px rgba(168,85,247,.05) !important;
+      min-height: 118px;
     }
+    div[data-testid="stMetric"]:nth-child(2n) { border-top-color: var(--purple) !important; }
+    div[data-testid="stMetric"] [data-testid="stMetricValue"] { color:#ffffff !important; text-shadow:0 0 10px rgba(0,229,255,.18); }
+    div[data-testid="stMetric"] [data-testid="stMetricLabel"] { color:#a9c0df !important; }
+    div[data-testid="stMetric"] [data-testid="stMetricDelta"] { color:var(--green) !important; }
+
+    /* Inputs: force bright, readable fields (especially Random seed) */
+    .stApp input, .stApp textarea,
+    .stApp [data-baseweb="input"] input,
+    .stApp [data-baseweb="textarea"] textarea,
+    .stApp [data-baseweb="select"] > div {
+      background:#f4f8ff !important; color:#101a33 !important;
+      -webkit-text-fill-color:#101a33 !important;
+      border:1px solid rgba(0,229,255,.72) !important; border-radius:10px !important;
+    }
+    .stApp [data-testid="stNumberInput"] button {
+      background:linear-gradient(135deg,#00d9ff,#8b5cf6) !important;
+      color:#071020 !important; border:0 !important;
+    }
+    .stApp [data-testid="stSlider"] [role="slider"] { background:var(--cyan) !important; }
+    .stApp [data-testid="stSlider"] [data-testid="stTickBar"] { background:rgba(0,229,255,.2) !important; }
+
+    /* Gradient actions */
+    .stApp div[data-testid="stButton"] button,
+    .stApp div[data-testid="stDownloadButton"] button,
+    .stApp button[kind="primary"],
+    .stApp button[kind="secondary"] {
+      background:linear-gradient(105deg,#00cfff 0%,#7c4dff 52%,#e83eaa 100%) !important;
+      color:#ffffff !important; border:1px solid rgba(255,255,255,.18) !important;
+      border-radius:12px !important; font-weight:750 !important;
+      box-shadow:0 0 14px rgba(0,207,255,.22), 0 0 20px rgba(168,85,247,.12) !important;
+      transition:transform .18s ease, box-shadow .18s ease;
+    }
+    .stApp div[data-testid="stButton"] button:hover,
+    .stApp div[data-testid="stDownloadButton"] button:hover,
+    .stApp button[kind="primary"]:hover { transform:translateY(-2px); box-shadow:0 0 20px rgba(0,229,255,.42) !important; }
+
+    /* Tabs and separators */
+    .stApp [data-testid="stTabs"] [role="tablist"] { gap:8px; border-bottom:1px solid rgba(0,229,255,.28); }
+    .stApp [data-testid="stTabs"] button { color:#b9c9e5 !important; font-weight:700 !important; border-radius:10px 10px 0 0; }
+    .stApp [data-testid="stTabs"] button[aria-selected="true"] {
+      color:#ffffff !important; background:linear-gradient(90deg,rgba(0,229,255,.18),rgba(168,85,247,.18)) !important;
+      box-shadow:inset 0 -3px 0 var(--cyan), 0 0 12px rgba(0,229,255,.12);
+    }
+    .stApp hr { border-color:rgba(0,229,255,.2) !important; }
+    .stApp [data-testid="stExpander"] { background:rgba(16,26,51,.72); border:1px solid rgba(0,229,255,.24); border-radius:13px; }
+
+    /* Dataframes and chart surfaces */
+    .stApp [data-testid="stDataFrame"], .stApp [data-testid="stTable"] {
+      border:1px solid rgba(0,229,255,.25); border-radius:13px; overflow:hidden;
+    }
+    .stApp [data-testid="stPlotlyChart"], .stApp [data-testid="stVegaLiteChart"],
+    .stApp [data-testid="stArrowVegaLiteChart"] { border-radius:14px; }
+    .stApp [data-testid="stAlert"] { border-radius:12px; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -68,7 +134,7 @@ st.markdown(
 st.markdown(
     """
     <div class="hero">
-      <h1 style="color:#075c43;margin:0;">🟩 Retail Big Data Analytics</h1>
+      <h1 style="color:#f5fbff;margin:0;">⚡ RETAIL BIG DATA ANALYTICS</h1>
       <div class="small-note">Use Case · Apache Hadoop HDFS · Streaming MapReduce · Interactive Python BI Dashboard</div>
     </div>
     """,
